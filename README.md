@@ -65,9 +65,9 @@ Claude Code ────┘                                                │ H
 | OS | Ubuntu 24.04 | macOS 27.2.1 (arm64) |
 | Python | 3.12.3 (`/usr/bin/python3`) | 3.14.7 (Homebrew, OpenSSL 3.6.4) |
 | timeout | GNU coreutils 9.4 | 시스템 내장 `/usr/bin/timeout` |
-| Codex CLI | 0.172.0 (`hooks` 기능 stable/기본 켜짐) | 미검증 |
-| Claude Code | 2.1.332 | 미검증 |
-| 검증 범위 | [검증 현황](docs/verification.md) 참고 | 자동화 테스트만. 실제 설치·Hook 실행·알림 수신은 미검증 |
+| Codex CLI | 0.172.0 (`hooks` 기능 stable/기본 켜짐) | 0.175.0 |
+| Claude Code | 2.1.332 | 2.1.312 |
+| 검증 범위 | [검증 현황](docs/verification.md) 참고 | [검증 현황](docs/verification.md) 참고 |
 
 그 밖의 플랫폼과 버전(Intel Mac 포함)은 검증하지 않았습니다. 에이전트 도구의 최소 지원 버전은 정하지 않았습니다.
 

@@ -107,7 +107,24 @@ macOS의 `/usr/bin/python3`(3.9)는 지원 대상이 아니며 이 스위트의 
 
 ### 실제 운영 검증
 
-아래는 WSL2 환경의 결과입니다. macOS에서는 실제 설치, Hook 등록, 실제 Hook 실행, ntfy.sh 서버 전송(내장 TLS 경로 포함), 스마트폰 수신을 아직 검증하지 않았습니다.
+#### macOS
+
+환경: macOS 27.2.1 (arm64), Homebrew Python 3.14.7 (OpenSSL 3.6.4), 내장 `/usr/bin/timeout`, Codex CLI 0.175.0, Claude Code 2.1.312.
+
+**검증된 범위**
+
+- 다른 기기의 기존 Topic 재사용 절차로 설정 생성(`status`에서 `Topic 설정: 유효`)
+- `install --python`의 인터프리터 확인, `--dry-run`, 실제 설치(기존 설정 백업, 기존 Topic 유지)
+- `status`에서 Codex Hook 3/3, Claude Code Hook 5/5 등록 확인
+- `test --temp`와 `test`의 ntfy.sh 실제 서버 전송(HTTP 200)과 Android 스마트폰 수신
+- Codex와 Claude Code의 실제 `Stop` 이벤트(`turn_end`)에서 Hook 실행 → ntfy.sh 전송(HTTP 200) → 스마트폰 수신
+
+**미검증 범위**
+
+- `Stop` 이외의 이벤트(권한 승인, 사용자 입력, `StopFailure` 등)에서의 실제 Hook 실행
+- 아래 WSL2 미검증 범위 중 플랫폼과 무관한 항목(알림 중복·감지 여부, Doze 상태 수신, 전달 지연, 배터리 영향)
+
+#### WSL2
 
 **검증된 범위**
 
