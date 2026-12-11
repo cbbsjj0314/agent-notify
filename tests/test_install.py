@@ -400,17 +400,19 @@ class TopicTests(TempHome):
         m.assert_called_once_with(16)
 
     def test_cli_install_status_uninstall_roundtrip_in_temp_home(self):
-        self.assertEqual(self.run_cli("install", "--dry-run").returncode, 0)
+        # macOS는 --python이 필수이므로 실행 중인 인터프리터를 지정한다(Linux에서는 기존 호출 그대로).
+        py = ["--python", sys.executable] if sys.platform == "darwin" else []
+        self.assertEqual(self.run_cli("install", "--dry-run", *py).returncode, 0)
         self.assertEqual(os.listdir(self.home), [])
-        p = self.run_cli("install")
+        p = self.run_cli("install", *py)
         self.assertEqual(p.returncode, 0, p.stderr)
-        s = self.run_cli("status")
+        s = self.run_cli("status", *py)
         self.assertIn("Hook 3/3 등록됨", s.stdout)
         self.assertIn("Hook 5/5 등록됨", s.stdout)
         topic = load(os.path.join(self.paths["config_dir"], "config.json"))["topic"]
         self.assertNotIn(topic, s.stdout + p.stdout)
         self.assertEqual(self.run_cli("uninstall").returncode, 0)
-        self.assertIn("Hook 0/3", self.run_cli("status").stdout)
+        self.assertIn("Hook 0/3", self.run_cli("status", *py).stdout)
 
 
 if __name__ == "__main__":

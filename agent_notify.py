@@ -3,7 +3,8 @@
 
 AGENT_NOTIFY_MARKER (installer가 "우리 파일"임을 확인하는 표식)
 
-- 표준 라이브러리만 사용한다. 운영 Hook은 `/usr/bin/python3 -I`로 실행한다.
+- 표준 라이브러리만 사용한다. 운영 Hook은 `/usr/bin/python3 -I`로 실행한다
+  (`install --python`으로 다른 절대 경로를 지정할 수 있으며 macOS에서는 지정이 필요하다).
 - `send`는 어떤 경우에도 종료 코드 0, 출력 없음(fail-open)이다.
 - 외부로는 (도구, 이벤트)에 대응하는 고정 문자열만 전송한다. Hook stdin은 읽지 않는다.
 """
@@ -40,6 +41,8 @@ HOOK_KILL_AFTER = 1         # 이후 KILL (약 14초)
 HOOK_TIMEOUT_FIELD = 15     # Hook 설정의 timeout 필드(초)
 PYTHON_BIN = "/usr/bin/python3"
 TIMEOUT_BIN = "/usr/bin/timeout"
+PY_MIN_VERSION = (3, 10)    # --python 검증 하한. 테스트 스위트가 3.10 이상을 전제한다
+PY_CHECK_TIMEOUT = 10.0     # --python 검증 실행 제한(초). install/status에서만 사용
 
 LOG_MAX_BYTES = 1_000_000
 LOG_LOCK_TRIES = 5
@@ -400,6 +403,84 @@ def build_hook_command(script, tool, hook_event, event, python=PYTHON_BIN, timeo
             f"# agent-notify:{tool}:{hook_event}:{event}")
 
 
+def hook_python(command, timeout_bin=TIMEOUT_BIN):
+    """우리 래퍼 형식의 Hook 명령에서 Python 절대 경로를 꺼낸다. 판별할 수 없으면 None.
+
+    스크립트 경로는 비교하지 않는다(설치 경로가 바뀐 Hook에서도 인터프리터를 알아내기 위해).
+    """
+    sentinel = "/AGENT_NOTIFY_PYTHON"
+    pre = build_hook_command("/s", "t", "E", "e", sentinel, timeout_bin).partition(sentinel)[0]
+    if not isinstance(command, str) or not command.startswith(pre):
+        return None
+    try:
+        parts = shlex.split(command[len(pre):])
+    except ValueError:
+        return None
+    if len(parts) < 2 or parts[1] != "-I" or not os.path.isabs(parts[0]):
+        return None
+    return parts[0]
+
+
+def check_python(path, timeout=PY_CHECK_TIMEOUT, min_version=PY_MIN_VERSION):
+    """인터프리터를 -I로 한 번 실행해 사용 가능 여부를 확인한다. 반환: (ok, 정보 또는 고정 코드)."""
+    import signal
+    import subprocess
+    if not isinstance(path, str) or not os.path.isabs(path) or any(c in path for c in "\n\r\0"):
+        return False, "not_absolute"
+    if not os.path.isfile(path) or not os.access(path, os.X_OK):
+        return False, "not_executable"
+    code = ("import errno, fcntl, http.client, json, os, re, secrets, shlex, socket, ssl, stat, sys, "
+            "tempfile, threading, time, datetime\n"
+            "c = ssl.create_default_context()\n"
+            "assert c.verify_mode == ssl.CERT_REQUIRED and c.check_hostname\n"
+            "print('%d.%d.%d|%s' % (sys.version_info[:3] + (ssl.OPENSSL_VERSION,)))\n")
+    try:
+        p = subprocess.Popen([path, "-I", "-c", code], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd="/",
+                             start_new_session=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False, "launch_failed"
+    try:
+        out, _ = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)      # 자손까지 정리
+        except OSError:
+            pass
+        p.communicate()
+        return False, "timeout"
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)\|([^\n]{1,200})\n?", out.decode("utf-8", "replace"))
+    if p.returncode != 0 or not m:
+        return False, "check_failed"
+    version = tuple(int(x) for x in m.groups()[:3])
+    if version[:2] < tuple(min_version):
+        return False, "too_old:%d.%d.%d" % version
+    return True, "%d.%d.%d, %s" % (version + (m.group(4),))
+
+
+def _managed_pythons(orig, tool, paths):
+    """설정 파일 원문(bytes|None)에서 해당 도구의 우리 Hook이 쓰는 Python 경로 집합과
+    Python을 판별할 수 없는 우리 Hook의 개수를 돌려준다."""
+    found, unknown = set(), 0
+    try:
+        doc = json.loads(orig.decode("utf-8")) if orig is not None else {}
+    except (UnicodeDecodeError, ValueError):
+        return found, unknown
+    hooks = doc.get("hooks") if isinstance(doc, dict) else None
+    for groups in (hooks.values() if isinstance(hooks, dict) else ()):
+        for g in (groups if isinstance(groups, list) else ()):
+            hs = g.get("hooks") if isinstance(g, dict) else None
+            for h in (hs if isinstance(hs, list) else ()):
+                key = managed_key(h)
+                if key and key[0] == tool:
+                    py = hook_python(h["command"], paths["timeout"])
+                    if py:
+                        found.add(py)
+                    else:
+                        unknown += 1
+    return found, unknown
+
+
 def managed_key(handler):
     """우리가 관리하는 handler면 (tool, hook_event, event), 아니면 None."""
     if isinstance(handler, dict) and isinstance(handler.get("command"), str):
@@ -596,7 +677,12 @@ def _is_ours(path):
     return data is not None and MARKER.encode() in data
 
 
-def install(paths, only=None, dry_run=False, out=print):
+def install(paths, only=None, dry_run=False, out=print, python_explicit=False):
+    """python_explicit: paths["python"]을 사용자가 --python으로 지정했는지 여부."""
+    if python_explicit:
+        ok, info = check_python(paths["python"])
+        if not ok:
+            raise InstallError(f"--python 인터프리터를 사용할 수 없습니다({info}): {paths['python']}")
     for p in (paths["python"], paths["timeout"]):
         if not os.access(p, os.X_OK):
             raise InstallError(f"{p} 를 실행할 수 없습니다.")
@@ -612,9 +698,20 @@ def install(paths, only=None, dry_run=False, out=print):
     plans = []
     for tool in _tools(only):
         real, orig, new, summary = plan_edit(paths[tool], desired_entries(tool, paths))
+        found, unknown = _managed_pythons(orig, tool, paths)
+        others = sorted(found - {paths["python"]})
+        if not python_explicit and others:
+            raise InstallError(f"{paths[tool]} 의 기존 Hook이 다른 Python({', '.join(others)})을 사용합니다. "
+                               "기본값으로 되돌리지 않고 중단합니다. 사용할 경로를 --python 으로 명시하세요.")
+        if not python_explicit and unknown:
+            raise InstallError(f"{paths[tool]} 의 기존 agent-notify Hook {unknown}개는 사용하는 Python을 "
+                               "확인할 수 없습니다. 기본값으로 바꾸지 않고 중단합니다. 사용할 경로를 "
+                               "--python 으로 명시하세요.")
         plans.append((tool, real, orig, new, summary))
         out(f"[{tool}] {paths[tool]}: 추가 {summary['added']} / 갱신 {summary['updated']} / "
             f"제거 {summary['removed']} / 변경없음 {summary['unchanged']}")
+    if python_explicit:
+        out(f"Python: {paths['python']} (실행 확인 통과: {info})")
     out(f"프로그램: {dst}")
     out(f"설정/Topic: {os.path.join(paths['config_dir'], 'config.json')} "
         f"({'기존 유지' if os.path.exists(os.path.join(paths['config_dir'], 'config.json')) else '새로 생성'})")
@@ -682,14 +779,24 @@ def status(paths, out=print):
         out(f"Topic 설정: 유효 ({os.path.join(paths['config_dir'], 'config.json')})")
     except ConfigError as e:
         out(f"Topic 설정: 문제 있음 ({e})")
+    py_ok, py_info = check_python(paths["python"])
+    out(f"Python(비교 기준): {paths['python']} "
+        f"({'실행 확인 통과' if py_ok else '실행 확인 실패'}: {py_info})")
     for tool in ("codex", "claude"):
         try:
-            _, _, _, summary = plan_edit(paths[tool], desired_entries(tool, paths))
+            _, orig, _, summary = plan_edit(paths[tool], desired_entries(tool, paths))
             n = len(HOOKS[tool])
             ok = summary["unchanged"] == n and not summary["added"] and not summary["updated"] \
                 and not summary["removed"]
             out(f"[{tool}] {paths[tool]}: Hook {summary['unchanged']}/{n} 등록됨"
                 f"{'' if ok else ' (설치/갱신 필요 또는 오래된 항목 있음)'}")
+            found, unknown = _managed_pythons(orig, tool, paths)
+            others = sorted(found - {paths["python"]})
+            if others:
+                out(f"  등록된 Hook의 Python이 비교 기준과 다름: {', '.join(others)} "
+                    "(해당 경로를 --python 으로 지정해 다시 확인)")
+            if unknown:
+                out(f"  Python을 확인할 수 없는 agent-notify Hook: {unknown}개")
         except InstallError as e:
             out(f"[{tool}] 확인 실패: {e}")
     log = os.path.join(paths["state_dir"], "events.jsonl")
@@ -741,9 +848,19 @@ def cli(argv):
         q.add_argument("--only", choices=("codex", "claude"))
         if name == "uninstall":
             q.add_argument("--purge", action="store_true", help="Topic 설정과 로그도 삭제")
-    sub.add_parser("status", help="설치/설정 상태(비밀 미출력)")
+    ps = sub.add_parser("status", help="설치/설정 상태(비밀 미출력)")
+    for q in (sub.choices["install"], ps):
+        q.add_argument("--python", metavar="ABS_PATH",
+                       help=f"Hook이 사용할 Python 절대 경로(기본 {PYTHON_BIN}, macOS에서는 지정 필요)")
     args = p.parse_args(argv)
     paths = make_paths()
+    explicit = getattr(args, "python", None) is not None
+    if explicit:
+        paths["python"] = args.python
+    if args.cmd == "install" and not explicit and sys.platform == "darwin":
+        print(f"중단: macOS에서는 {PYTHON_BIN} 를 지원하지 않습니다. 유지보수되는 Python의 절대 경로를 "
+              "--python 으로 지정하세요.", file=sys.stderr)
+        return 1
     try:
         if args.cmd == "init":
             write_config(paths["config_dir"], rotate=args.rotate)
@@ -757,7 +874,7 @@ def cli(argv):
         elif args.cmd == "test":
             return cmd_test(args, paths)
         elif args.cmd == "install":
-            install(paths, args.only, args.dry_run)
+            install(paths, args.only, args.dry_run, python_explicit=explicit)
         elif args.cmd == "uninstall":
             uninstall(paths, args.only, args.dry_run, args.purge)
         elif args.cmd == "status":

@@ -19,14 +19,18 @@
 ## 0. 준비
 
 ```sh
-# 저장소를 clone한 디렉터리에서 실행
-/usr/bin/python3 agent_notify.py install --dry-run
-/usr/bin/python3 agent_notify.py install
-/usr/bin/python3 ~/.local/bin/agent_notify.py test --temp      # 임시 Topic 출력 → 앱에서 구독 → Enter
+# 저장소를 clone한 디렉터리에서 실행. PY는 README의 설치 절 참고
+PY=/usr/bin/python3                        # Linux/WSL
+# PY="$(brew --prefix)/bin/python3"        # macOS: 이 줄의 주석을 풀어 사용(Homebrew 예. 유지보수 중인 Python의 절대 경로)
+"$PY" agent_notify.py install --python "$PY" --dry-run
+"$PY" agent_notify.py install --python "$PY"
+"$PY" ~/.local/bin/agent_notify.py test --temp      # 임시 Topic 출력 → 앱에서 구독 → Enter
 tail -n 3 ~/.local/state/agent-notify/events.jsonl
 ```
 
 로그 한 줄 예: `{"ts":"…","source":"test","event":"test","result":"ok","http_status":200,"attempts":1,"elapsed_ms":420}`
+
+다른 기기의 Topic을 재사용한다면 `install` 전에 [README](../README.md#다른-기기의-기존-topic-재사용-사용자-터미널에서)의 재사용 절차를 먼저 마칩니다.
 
 ## 1. Codex
 
@@ -39,7 +43,7 @@ tail -n 3 ~/.local/state/agent-notify/events.jsonl
 | Plan mode 구조화된 질문 | `codex input` 1줄이면 감지됨 | 구조화된 질문이 실제로 표시되었는데 줄이 없을 때만 감지 실패로 봅니다. 질문이 발생하지 않았거나(미발생) 로그가 유실되었을 가능성(잠금·쓰기 실패, 강제 종료 등)을 먼저 배제하고, 여러 번 재현해도 감지되지 않을 때 `HOOKS["codex"]`의 `request_user_input` 줄을 지우고 재설치할지 판단 |
 | 정상 턴 종료 | `codex turn_end` 1줄 | 중복 여부 |
 | API 오류(예: 오프라인 상태 모사 등 안전한 방법) | Hook 없음(미지원이 정상) | 알림이 안 오는 것이 예상 동작 |
-| 비동기 실행 | 응답 화면이 알림 때문에 지체되지 않음 | `/hooks`나 로그에서 async 경고 여부. Codex 0.172.0 소스 기준으로 async 설정이 동기 실행으로 전환되는 예외는 SessionEnd뿐이며, 이벤트별 실제 비동기 실행 여부는 미검증. 시간 제한은 내부 감시 스레드 12초 → GNU timeout TERM 13초 → KILL 약 14초 → Hook timeout 설정 15초 순으로 걸림 |
+| 비동기 실행 | 응답 화면이 알림 때문에 지체되지 않음 | `/hooks`나 로그에서 async 경고 여부. Codex 0.172.0 소스 기준으로 async 설정이 동기 실행으로 전환되는 예외는 SessionEnd뿐이며, 이벤트별 실제 비동기 실행 여부는 미검증. 시간 제한은 내부 감시 스레드 12초 → timeout TERM 13초 → KILL 약 14초 → Hook timeout 설정 15초 순으로 걸림 |
 | 신뢰 | 미신뢰 시 Hook이 실행되지 않음 | `/hooks` 상태 |
 | 재신뢰 | 스크립트 내용만 변경하면 재신뢰가 필요하지 않고, Hook 정의(명령·matcher·timeout·async)를 변경하면 재신뢰가 필요함 | 변경 후 `/hooks`에서 재신뢰 요구 여부 (Codex 0.172.0 소스 기준) |
 
@@ -54,7 +58,7 @@ workspace trust를 수락한 폴더에서 시험합니다.
 | ExitPlanMode(Plan 승인) | `claude permission`으로 잡히는지 | 안 잡히면 한계로 기록(별도 PreToolUse는 등록하지 않음) |
 | 정상 턴 종료 | `claude turn_end` | 중복 여부 |
 | StopFailure(API 오류) | `claude error` | 안전하게 재현 가능한 경우에만 |
-| 비동기 실행 | 화면이 지체되지 않음 | async Hook은 `timeout`이 적용되지 않을 수 있어 프로그램 자체의 시간 제한(내부 감시 스레드 12초, GNU timeout TERM 13초 · KILL 약 14초)이 담당 |
+| 비동기 실행 | 화면이 지체되지 않음 | async Hook은 `timeout`이 적용되지 않을 수 있어 프로그램 자체의 시간 제한(내부 감시 스레드 12초, timeout TERM 13초 · KILL 약 14초)이 담당 |
 | workspace trust | 미수락 폴더에서는 Hook 미실행(문서) | 실제로 확인 |
 
 ## 3. 스마트폰
@@ -73,7 +77,16 @@ workspace trust를 수락한 폴더에서 시험합니다.
 
 ### 자동화 테스트
 
-현재 코드 기준으로 통과합니다(`python3 -m unittest discover -s tests`, Mock·로컬 서버·서브프로세스 기반). 검증 내용:
+`"$PY" -m unittest discover -s tests`(Mock·로컬 서버·서브프로세스 기반) 실행 결과:
+
+| 환경 | 결과 |
+|---|---|
+| WSL2 Ubuntu 24.04, `/usr/bin/python3` 3.12.3, GNU coreutils 9.4 | 현재 코드에서 통과(테스트 93개) |
+| macOS 27.2.1 (arm64), Homebrew Python 3.14.7, 내장 `/usr/bin/timeout` | 현재 코드에서 통과(테스트 93개) |
+
+macOS의 `/usr/bin/python3`(3.9)는 지원 대상이 아니며 이 스위트의 실행 환경으로 쓰지 않습니다.
+
+검증 내용:
 
 - 고정 문자열 7종, 허용되지 않은 조합은 요청·로그 없음
 - Hook stdin의 민감 문자열이 전송·로그에 없음, stdin을 기다리지 않음
@@ -81,11 +94,37 @@ workspace trust를 수락한 폴더에서 시험합니다.
 - TLS 인증서 검증 실패 시 재시도 없음, 환경변수 프록시 미사용, `SSLKEYLOGFILE` 미기록
 - 잘못된 Topic·설정 누락·느슨한 권한·심볼릭 링크 → 요청 없음
 - 응답 없음 → 소켓 타임아웃 후 종료, DNS 멈춤 → 실제 운영 값 12초 감시 스레드로 종료(별도 프로세스, 종료 코드 0, 출력 없음)
-- 래퍼: Python 없음/크래시/문법 오류/timeout 없음/종료 코드 1·2·124·137 등에서도 sh·bash·zsh 모두 출력 없이 0, TERM을 무시하는 프로세스도 운영 값(13초+1초)에서 정리
+- 래퍼: Python 없음/크래시/문법 오류/timeout 없음/종료 코드 1·2·124·137 등에서도 sh·bash·zsh 모두 출력 없이 0, TERM을 무시하는 프로세스도 운영 값(13초+1초)에서 정리(Linux GNU timeout, macOS 내장 timeout)
 - 로그: 필드, 권한, 잠금 실패 시 생략, 쓰기 실패 무시, 8프로세스 동시 기록 무손상, 1MB 회전(테스트에서는 작은 상한)
 - 설치·제거: 신규 생성, 기존 Hook·권한 정책·키 순서 보존, 반복 설치/제거 멱등, 파싱 오류 시 무변경, 원본 파일 변경 감지, Hook 설정 파일의 부분 실패 롤백, 설치 후 사용자 변경 보존, 백업 권한·내용
+- Hook 정의: 기본 경로의 Hook 정의(명령·matcher·timeout·async)가 기준 revision `7a724a6`과 바이트 단위로 같음
+- `--python`
+  - 다음 경우 파일을 바꾸지 않고 중단: 상대 경로, 실행 불가, 실행 실패, 검증 실패, 버전 하한 미만, 시간 초과(자손 프로세스 정리 포함)
+  - macOS에서 `--python` 없는 설치를 거부
+  - 지정한 경로로 설치하고 확인
+  - 기존 Hook이 다른 Python을 쓰거나 Hook의 Python을 확인할 수 없으면 `--python` 없는 재설치를 거부
+  - `status`에서 인터프리터 실행 가능 여부와 Hook 일치 여부를 구분
 
 ### 실제 운영 검증
+
+#### macOS
+
+환경: macOS 27.2.1 (arm64), Homebrew Python 3.14.7 (OpenSSL 3.6.4), 내장 `/usr/bin/timeout`, Codex CLI 0.175.0, Claude Code 2.1.312.
+
+**검증된 범위**
+
+- 다른 기기의 기존 Topic 재사용 절차로 설정 생성(`status`에서 `Topic 설정: 유효`)
+- `install --python`의 인터프리터 확인, `--dry-run`, 실제 설치(기존 설정 백업, 기존 Topic 유지)
+- `status`에서 Codex Hook 3/3, Claude Code Hook 5/5 등록 확인
+- `test --temp`와 `test`의 ntfy.sh 실제 서버 전송(HTTP 200)과 Android 스마트폰 수신
+- Codex와 Claude Code의 실제 `Stop` 이벤트(`turn_end`)에서 Hook 실행 → ntfy.sh 전송(HTTP 200) → 스마트폰 수신
+
+**미검증 범위**
+
+- `Stop` 이외의 이벤트(권한 승인, 사용자 입력, `StopFailure` 등)에서의 실제 Hook 실행
+- 아래 WSL2 미검증 범위 중 플랫폼과 무관한 항목(알림 중복·감지 여부, Doze 상태 수신, 전달 지연, 배터리 영향)
+
+#### WSL2
 
 **검증된 범위**
 
