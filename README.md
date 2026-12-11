@@ -18,7 +18,7 @@ Hook 등록을 확인했다는 것이 Hook 신뢰 처리 완료나 실제 이벤
 
 ```text
 Codex CLI ──────┐
-                ├─ 사용자 전역 Hook ─ sh 래퍼 ─ GNU timeout ─ /usr/bin/python3 -I agent_notify.py send <도구> <이벤트>
+                ├─ 사용자 전역 Hook ─ sh 래퍼 ─ /usr/bin/timeout ─ <Python> -I agent_notify.py send <도구> <이벤트>
 Claude Code ────┘                                                │ HTTPS POST (고정 문자열만)
                                                                  ▼
                                                     ntfy.sh ─ FCM ─ Android ntfy 앱
@@ -32,11 +32,25 @@ Claude Code ────┘                                                │ H
 
 ### 필수 요구 사항
 
-- Linux 또는 WSL
-- `/usr/bin/python3` (표준 라이브러리만 사용, pyenv 등 불필요)
-- GNU coreutils의 `/usr/bin/timeout` (`-k` 지원)
+- Linux, WSL 또는 macOS
+- Python 3 (표준 라이브러리만 사용, pyenv 등 불필요)
+  - Linux/WSL: 기본값 `/usr/bin/python3`
+  - macOS: upstream에서 유지보수 중인 CPython 3를 `install --python <절대 경로>`로 지정해야 합니다.
+    macOS의 `/usr/bin/python3`는 지원하지 않습니다(EOL인 Python 3.9이고 Xcode/Command Line Tools에 의존).
+- `/usr/bin/timeout` (`-k` 지원, 기본 프로세스 그룹 모드)
+  - Linux/WSL: GNU coreutils
+  - macOS: 시스템 내장 `timeout`(GNU coreutils 설치 불필요)
 - POSIX 계열 셸
 - ntfy 메시지를 수신할 수 있는 클라이언트
+
+`--python`으로 지정한 인터프리터는 설치 시 다음을 확인합니다. 하나라도 실패하면 아무 파일도 바꾸지 않고 중단합니다.
+
+- 절대 경로이며 실행 가능한 파일
+- `-I`로 10초 안에 실행되고, 이 프로그램이 쓰는 표준 라이브러리 모듈을 모두 import
+- 기본 TLS 컨텍스트가 인증서와 호스트명을 검증
+- 버전 3.10 이상(자동화 테스트가 전제하는 하한). 이 검사는 EOL 여부를 판단하지 않으므로, 유지보수 중인 버전을 고르는 것은 사용자의 몫입니다.
+
+이 확인은 기술적 하한이며, 아래 "테스트한 환경"의 버전만 실제로 검증했습니다.
 
 ### 권장 수신 환경
 
@@ -46,15 +60,16 @@ Claude Code ────┘                                                │ H
 
 ### 테스트한 환경
 
-| 항목 | 값 |
-|---|---|
-| OS | WSL2 Ubuntu 24.04 |
-| Python | 3.12.3 |
-| GNU coreutils | 9.4 |
-| Codex CLI | 0.172.0 (`hooks` 기능 stable/기본 켜짐) |
-| Claude Code | 2.1.332 |
+| 항목 | WSL2 | macOS |
+|---|---|---|
+| OS | Ubuntu 24.04 | macOS 27.2.1 (arm64) |
+| Python | 3.12.3 (`/usr/bin/python3`) | 3.14.7 (Homebrew, OpenSSL 3.6.4) |
+| timeout | GNU coreutils 9.4 | 시스템 내장 `/usr/bin/timeout` |
+| Codex CLI | 0.172.0 (`hooks` 기능 stable/기본 켜짐) | 미검증 |
+| Claude Code | 2.1.332 | 미검증 |
+| 검증 범위 | [검증 현황](docs/verification.md) 참고 | 자동화 테스트만. 실제 설치·Hook 실행·알림 수신은 미검증 |
 
-그 밖의 플랫폼과 버전은 검증하지 않았습니다. 최소 지원 버전은 정하지 않았습니다.
+그 밖의 플랫폼과 버전(Intel Mac 포함)은 검증하지 않았습니다. 에이전트 도구의 최소 지원 버전은 정하지 않았습니다.
 
 ## 파일 위치
 
@@ -74,14 +89,25 @@ Claude Code ────┘                                                │ H
 
 > 설치는 사용자의 **전역 설정을 변경**합니다. 실행 중인 Claude Code 세션에도 즉시 적용될 수 있습니다(설정 파일 감시). 설치·제거하는 동안 다른 세션에서 같은 설정 파일을 수정하지 마세요.
 
+먼저 사용할 Python을 셸 변수 `PY`에 정합니다. 이 문서의 명령은 모두 이 변수를 쓰므로 새 터미널에서는 다시 정합니다.
+- Homebrew라면 버전 번호가 없는 링크(`"$(brew --prefix)/bin/python3"`)를 권장합니다. Cellar 아래의 실제 경로는 업그레이드나 정리 과정에서 사라질 수 있습니다.
+- `install`과 `status`에는 항상 같은 `--python "$PY"`를 붙입니다. Linux/WSL에서 `--python`을 생략하면 기본값 `/usr/bin/python3`를 쓰며 결과는 같습니다. macOS에서는 `--python` 없는 `install`을 거부합니다.
+
 ```sh
 # 저장소를 clone한 디렉터리에서 실행
-/usr/bin/python3 agent_notify.py install --dry-run   # 변경 내용 미리 보기(아무것도 쓰지 않음)
-/usr/bin/python3 agent_notify.py install             # 실제 설치
-/usr/bin/python3 agent_notify.py status              # 설치 상태 확인(비밀 미출력)
+PY=/usr/bin/python3                        # Linux/WSL
+# PY="$(brew --prefix)/bin/python3"        # macOS: 이 줄의 주석을 풀어 사용(Homebrew 예. 유지보수 중인 Python의 절대 경로)
+"$PY" agent_notify.py install --python "$PY" --dry-run   # 변경 내용 미리 보기(아무것도 쓰지 않음)
+"$PY" agent_notify.py install --python "$PY"             # 실제 설치
+"$PY" ~/.local/bin/agent_notify.py status --python "$PY" # 설치 상태 확인(비밀 미출력)
 ```
 
 `install`이 하는 일: ① 프로그램을 `~/.local/bin`에 복사 ② Topic이 없으면 생성(화면에 출력하지 않음) ③ Codex/Claude 설정에 Hook 병합. 기존 설정이 있으면 `backups/`에 먼저 백업합니다. 한쪽만 설치하려면 `--only codex|claude`.
+
+- 기존 Hook이 다른 Python을 쓰거나 Hook의 Python을 확인할 수 없으면, `--python` 없이 실행한 `install`은 Hook을 기본값으로 바꾸지 않고 중단합니다.
+- `status`는 두 가지를 따로 보여 줍니다.
+  - 비교 기준 Python의 실행 가능 여부
+  - Hook 등록 일치 여부. 등록된 Hook이 다른 Python을 쓰거나 Python을 확인할 수 없으면 그 사실도 함께 표시합니다.
 
 설치 직후 필요한 일:
 
@@ -93,16 +119,78 @@ Claude Code ────┘                                                │ H
 Topic은 `secrets.token_hex(16)`으로 만든 32자리 16진수이며, 이것이 사실상 비밀번호입니다. **AI 에이전트 대화에 출력하지 마세요.**
 
 ```sh
-/usr/bin/python3 ~/.local/bin/agent_notify.py show-topic    # 직접 연 터미널(TTY)에서만 출력. 출력이 캡처되는 환경에서는 거부
-/usr/bin/python3 ~/.local/bin/agent_notify.py init --rotate # 유출 의심 시 새 Topic으로 교체
+"$PY" ~/.local/bin/agent_notify.py show-topic    # 직접 연 터미널(TTY)에서만 출력. 출력이 캡처되는 환경에서는 거부
+"$PY" ~/.local/bin/agent_notify.py init --rotate # 유출 의심 시 새 Topic으로 교체
 ```
 
-교체 후에는 앱에서 **이전 구독을 삭제**하고 새 Topic을 구독합니다. Hook 설정에는 Topic이 없으므로 재설치·재신뢰가 필요 없습니다.
+교체 후에는 앱에서 **이전 구독을 삭제**하고 새 Topic을 구독합니다. Hook 설정에는 Topic이 없으므로 재설치·재신뢰가 필요 없습니다. 같은 Topic을 여러 기기에서 쓰고 있다면 다른 기기의 설정도 직접 바꿔야 합니다.
+
+### 다른 기기의 기존 Topic 재사용 (사용자 터미널에서)
+
+같은 구독으로 여러 기기의 알림을 받으려면, 새 기기에서 **`install` 전에** 기존 Topic으로 설정 파일을 만듭니다. `install`은 설정이 없으면 새 Topic을 만들기 때문입니다. 이 절차는 AI 에이전트 세션 밖의 터미널에서 직접 실행하세요.
+
+- 기존 기기에서 `show-topic`으로 값을 확인합니다.
+- 클립보드 동기화, 메모 앱, 채팅으로 옮기지 마세요.
+- 아래 스크립트에는 Topic이 들어 있지 않습니다. Topic은 터미널에서 화면에 표시되지 않게 입력받으므로 명령행 인자, 셸 기록, 로그에 남지 않습니다.
+- 다음 경우에는 설정 파일을 쓰지 않고 중단합니다. 이 검사들은 디렉터리를 만들기 전에 끝나므로, 이 경우에는 아무것도 만들지 않습니다.
+  - 설정이 이미 있음
+  - 경로에 심볼릭 링크가 있음
+  - 디렉터리를 다른 사용자가 소유하거나 그룹/기타 사용자가 쓸 수 있음
+  - 입력 형식이 틀림
+  - 화면에 표시하지 않는 입력이 불가능한 환경(TTY 없음)
+- 입력을 검증한 뒤 디렉터리를 만드는 단계에서 실패하면 설정 파일은 쓰지 않습니다. 다만 새로 만든 빈 디렉터리(`~/.config`, `~/.config/agent-notify`, 권한 700)는 남을 수 있습니다.
+
+```sh
+# 저장소를 clone한 디렉터리에서 실행
+PY=/usr/bin/python3                        # Linux/WSL
+# PY="$(brew --prefix)/bin/python3"        # macOS: 이 줄의 주석을 풀어 사용(Homebrew 예. 유지보수 중인 Python의 절대 경로)
+"$PY" -I - <<'EOF'
+import getpass, json, os, re, stat, sys, warnings
+os.umask(0o077)
+home = os.path.expanduser("~")
+cfg = os.path.join(home, ".config")
+d = os.path.join(cfg, "agent-notify")
+path = os.path.join(d, "config.json")
+def check_dir(p, private):
+    if not os.path.lexists(p):
+        return False
+    st = os.lstat(p)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid():
+        sys.exit(f"중단: 안전하지 않은 디렉터리 {p}")
+    if st.st_mode & (0o077 if private else 0o022):
+        sys.exit(f"중단: 권한이 느슨한 디렉터리 {p}")
+    return True
+if not check_dir(home, False):
+    sys.exit("중단: 홈 디렉터리가 없습니다.")
+if check_dir(cfg, False) and check_dir(d, True) and os.path.lexists(path):
+    sys.exit("중단: 설정이 이미 있습니다(덮어쓰지 않음).")
+warnings.simplefilter("error", getpass.GetPassWarning)
+try:
+    topic = getpass.getpass("Topic (입력은 표시되지 않음): ").strip()
+except getpass.GetPassWarning:
+    sys.exit("중단: 입력을 숨길 수 없는 환경입니다.")
+if not re.fullmatch(r"[0-9a-f]{32}", topic):
+    sys.exit("중단: Topic 형식이 아닙니다(32자리 소문자 16진수).")
+for p, private in ((cfg, False), (d, True)):
+    if not os.path.lexists(p):
+        os.mkdir(p, 0o700)
+    check_dir(p, private)
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+with os.fdopen(fd, "w") as f:
+    f.write(json.dumps({"version": 1, "topic": topic}, indent=2) + "\n")
+    f.flush()
+    os.fsync(f.fileno())
+print("설정 파일을 만들었습니다(값은 출력하지 않음).")
+EOF
+"$PY" agent_notify.py status --python "$PY"      # "Topic 설정: 유효"를 확인한 뒤 install
+```
+
+여러 기기가 같은 Topic을 쓰면 알림만으로는 어느 기기에서 보낸 것인지 구분할 수 없습니다. 한 기기에서 Topic이 유출되면 모든 기기의 알림이 영향을 받습니다.
 
 ### ntfy 앱 구독
 
 1. ntfy 앱 → 우측 아래 **+** → Topic name에 `show-topic` 출력값 입력, 서버는 기본값 `ntfy.sh` → Subscribe.
-2. 임시 Topic으로 먼저 점검하려면: `/usr/bin/python3 ~/.local/bin/agent_notify.py test --temp` (임시 난수 Topic을 출력하고, 구독 후 Enter를 누르면 전송). 운영 Topic으로 전송 테스트: `... test`.
+2. 임시 Topic으로 먼저 점검하려면: `"$PY" ~/.local/bin/agent_notify.py test --temp` (임시 난수 Topic을 출력하고, 구독 후 Enter를 누르면 전송). 운영 Topic으로 전송 테스트: `... test`.
 
 ### Samsung One UI 기기
 
@@ -117,12 +205,12 @@ Topic은 `secrets.token_hex(16)`으로 만든 32자리 16진수이며, 이것이
 ## 제거·업데이트·복구
 
 ```sh
-/usr/bin/python3 ~/.local/bin/agent_notify.py uninstall --dry-run
-/usr/bin/python3 ~/.local/bin/agent_notify.py uninstall            # 우리 Hook과 ~/.local/bin 복사본만 제거(Topic·로그 유지)
-/usr/bin/python3 ~/.local/bin/agent_notify.py uninstall --purge    # Topic 설정과 로그까지 삭제(backups/ 는 유지)
+"$PY" ~/.local/bin/agent_notify.py uninstall --dry-run
+"$PY" ~/.local/bin/agent_notify.py uninstall            # 우리 Hook과 ~/.local/bin 복사본만 제거(Topic·로그 유지)
+"$PY" ~/.local/bin/agent_notify.py uninstall --purge    # Topic 설정과 로그까지 삭제(backups/ 는 유지)
 ```
 
-- **업데이트**: 저장소의 코드를 고친 뒤 `/usr/bin/python3 agent_notify.py install`을 다시 실행하면 복사본과 Hook이 갱신됩니다(반복 실행해도 중복 등록되지 않음). Hook 목록을 바꾸고 싶으면 `agent_notify.py`의 `HOOKS` 표를 고쳐 재설치합니다. 표에서 빠진 옛 항목은 자동 제거됩니다.
+- **업데이트**: 저장소의 코드를 고친 뒤 설치 때와 같은 `"$PY" agent_notify.py install --python "$PY"`를 다시 실행하면 복사본과 Hook이 갱신됩니다(반복 실행해도 중복 등록되지 않음). Hook 목록을 바꾸고 싶으면 `agent_notify.py`의 `HOOKS` 표를 고쳐 재설치합니다. 표에서 빠진 옛 항목은 자동 제거됩니다.
 - **우리 항목 식별**: Hook 명령 끝의 `# agent-notify:<도구>:<Hook>:<이벤트>` 주석입니다. 이 표식이 있는 항목만 추가·갱신·제거하며 다른 Hook·권한·설정은 건드리지 않습니다. 제거는 설치 후 사용자가 추가한 설정도 보존합니다.
 - **복구**: 변경 전 원본은 `~/.local/state/agent-notify/backups/<도구>-<파일명>-<시각>.bak`에 있습니다. 복원: `cp -p <백업> ~/.claude/settings.json`. 설치 도중 일부만 실패하면 먼저 바꾼 Hook 설정 파일을 자동으로 되돌립니다(되돌릴 수 없으면 경고 후 백업으로 수동 복구). 롤백 대상은 Hook 설정 파일뿐이므로, 이미 교체한 운영 스크립트와 새로 생성한 Topic 파일은 남을 수 있습니다.
 - 설정 JSON을 파싱할 수 없거나 `hooks` 구조가 예상과 다르면 **아무것도 바꾸지 않고 중단**합니다. 교체 직전에 원본이 바뀐 것이 확인되면 덮어쓰지 않고 중단합니다. 다만 원본 확인과 실제 교체(`os.replace`) 사이에 임시 파일을 작성하는 구간이 있으므로 동시 수정에 대한 완전한 보호는 아닙니다.
@@ -130,7 +218,7 @@ Topic은 `secrets.token_hex(16)`으로 만든 32자리 16진수이며, 이것이
 
 ## Hook 매핑과 감지 한계
 
-모든 Hook은 `async: true`, `timeout: 15`(초)입니다. 명령 구조는 다음과 같습니다(경로는 설치 시 절대 경로로 인용 처리).
+모든 Hook은 `async: true`, `timeout: 15`(초)입니다. 명령 구조는 다음과 같습니다(경로는 설치 시 절대 경로로 인용 처리. Python 경로는 `--python`으로 지정한 값).
 
 ```sh
 ( /usr/bin/timeout -k 1 13 /usr/bin/python3 -I '/home/…/.local/bin/agent_notify.py' send codex turn_end </dev/null || : ; exit 0 ) >/dev/null 2>&1 # agent-notify:codex:Stop:turn_end
@@ -172,27 +260,27 @@ Codex에는 턴 실패 전용 Hook이 없어 **API 오류 등으로 인한 실�
 ## 실행 계약 (Fail-open)과 시간 제한
 
 - 정상적인 POSIX 셸 환경에서 래퍼가 종료 코드 0과 무출력(stdout/stderr 비어 있음)을 유지하도록 설계되었습니다. 로그인 셸 초기화 출력, OS 정지·강제 종료는 이 계약의 범위 밖입니다. 승인·거부·차단·추가 작업 지시를 반환하지 않으며 빈 JSON도 출력하지 않습니다. stdin은 `/dev/null`입니다.
-- 외부 자식 프로세스를 만들지 않습니다. 현재 작업 디렉터리에 의존하지 않습니다(절대 경로 사용).
+- `send`는 외부 자식 프로세스를 만들지 않습니다(`--python` 확인은 `install`·`status`에서만 실행). 현재 작업 디렉터리에 의존하지 않습니다(절대 경로 사용).
 
 | 구분 | 값 | 역할 |
 |---|---|---|
 | 소켓 타임아웃 | 3초 | 개별 소켓 작업 제한. DNS·전체 요청 시간까지 보장하지는 않음 |
 | 최대 전송 시도 | 최초 1회 + 재시도 1회 | 네트워크 오류·HTTP 5xx만 재시도 |
 | 내부 감시 스레드(`os._exit(0)`) | 12초 | `send` 시작 직후 가동하는 프로그램 자체의 시간 제한 |
-| GNU timeout TERM | 13초 | 프로그램이 끝나지 않을 때 종료를 요청하는 바깥쪽 안전장치(기본 프로세스 그룹 모드) |
-| GNU timeout KILL | 약 14초 | TERM 후에도 남은 프로세스를 강제 종료 |
+| timeout TERM | 13초 | 프로그램이 끝나지 않을 때 종료를 요청하는 바깥쪽 안전장치(기본 프로세스 그룹 모드) |
+| timeout KILL | 약 14초 | TERM 후에도 남은 프로세스를 강제 종료 |
 | Hook `timeout` 필드 | 15초 | AI 도구 쪽 설정값 |
 
-13초 이내 종료를 보장하는 것은 아닙니다. Claude Code의 비동기 Hook에는 `timeout` 필드가 적용되지 않을 수 있으므로, 시간 제한은 프로그램 자체의 내부 감시 스레드와 GNU timeout이 담당합니다.
+13초 이내 종료를 보장하는 것은 아닙니다. Claude Code의 비동기 Hook에는 `timeout` 필드가 적용되지 않을 수 있으므로, 시간 제한은 프로그램 자체의 내부 감시 스레드와 `/usr/bin/timeout`이 담당합니다.
 
 3xx(리다이렉트 미추적)·4xx(429 포함)·잘못된 설정·TLS 인증서 검증 실패는 재시도하지 않습니다. 정상적인 OS 스케줄링을 전제로 한 값이며 OS 정지·강제 종료까지 보장한다는 뜻이 아닙니다. 강제 종료 시 마지막 로그가 유실될 수 있습니다.
 
 ## 보안
 
 - **전송 내용**: (도구, 이벤트) 화이트리스트에 대응하는 고정 문자열 + 고정 제목 `agent-notify`. 프롬프트·응답·코드·경로·세션 ID·환경변수·Hook 입력·링크·액션·첨부는 보내지 않습니다.
-- **Topic**: 파일(600, 디렉터리 700, Linux 홈)에서 JSON 데이터로만 읽습니다. 환경변수·명령행·Hook 정의·로그·Git·예외 메시지에 넣지 않습니다. 권한이 느슨하거나 심볼릭 링크이거나 `/mnt/...` 아래이면 거부합니다.
+- **Topic**: 파일(600, 디렉터리 700, 사용자 홈)에서 JSON 데이터로만 읽습니다. 환경변수·명령행·Hook 정의·로그·Git·예외 메시지에 넣지 않습니다. 권한이 느슨하거나 심볼릭 링크이거나 `/mnt/...` 아래이면 거부합니다.
 - **TLS/HTTP**: `ntfy.sh:443` 고정, `ssl.create_default_context()`(인증서·호스트명 검증), `SSLKEYLOGFILE` 무시, 환경변수 프록시 미사용(`http.client`), 리다이렉트 미추적, 응답 본문 미사용. 기본 메시지 캐싱 유지, FCM 비활성 헤더 없음, 모든 메시지 Priority 3.
-- **수용한 한계**: 무료 공개 Topic은 접근 제어가 없습니다. 유출되면 제3자가 알림을 읽거나 가짜 알림을 보내고 기존 알림을 바꾸거나 지울 수 있습니다(데스크톱 제어 권한이 생기는 것은 아님). 유출 의심 시 `init --rotate`, 알림 속 링크·버튼은 쓰지 말고 직접 원격 제어 환경을 열어 확인하세요. 같은 WSL 사용자 권한의 프로세스는 설정 파일을 읽을 수 있습니다.
+- **수용한 한계**: 무료 공개 Topic은 접근 제어가 없습니다. 유출되면 제3자가 알림을 읽거나 가짜 알림을 보내고 기존 알림을 바꾸거나 지울 수 있습니다(데스크톱 제어 권한이 생기는 것은 아님). 유출 의심 시 `init --rotate`, 알림 속 링크·버튼은 쓰지 말고 직접 원격 제어 환경을 열어 확인하세요. 같은 사용자 권한의 프로세스는 설정 파일을 읽을 수 있습니다.
 
 ## 로그와 문제 해결
 
@@ -200,7 +288,7 @@ Codex에는 턴 실패 전용 Hook이 없어 **API 오류 등으로 인한 실�
 
 ```sh
 tail -n 20 ~/.local/state/agent-notify/events.jsonl
-/usr/bin/python3 ~/.local/bin/agent_notify.py status
+"$PY" ~/.local/bin/agent_notify.py status --python "$PY"
 ```
 
 `error` 값: `no_config`/`bad_config`/`bad_config_perm`/`bad_topic`(설정), `network`, `tls_verify`, `http_3xx`/`http_4xx`/`http_5xx`.
@@ -219,7 +307,7 @@ tail -n 20 ~/.local/state/agent-notify/events.jsonl
 
 ## 한계와 알려진 위험
 
-Windows/WSL 종료·절전, AI 프로세스 크래시, Hook이 발생하지 않는 오류, Codex 구조화 질문·턴 실패 감지 제한, 턴 종료와 전체 작업 완료 구분 불가, PC 네트워크 장애, 재시도에 의한 드문 중복 알림, 비동기 Hook 실행 중 세션 종료에 의한 유실, Android 절전·FCM 지연/누락, 로그 유실, Topic 유출 가능성, 설정 파일 동시 수정에 대한 불완전한 보호.
+Windows/WSL·macOS 종료·절전, AI 프로세스 크래시, Hook이 발생하지 않는 오류, Codex 구조화 질문·턴 실패 감지 제한, 턴 종료와 전체 작업 완료 구분 불가, PC 네트워크 장애, 재시도에 의한 드문 중복 알림, 비동기 Hook 실행 중 세션 종료에 의한 유실, Android 절전·FCM 지연/누락, 로그 유실, Topic 유출 가능성, 설정 파일 동시 수정에 대한 불완전한 보호.
 
 사용 시 다음 사항을 확인하거나 주의하세요.
 
@@ -228,17 +316,18 @@ Windows/WSL 종료·절전, AI 프로세스 크래시, Hook이 발생하지 않�
 - `HOOKS` 표를 수정할 때 같은 (Hook 이벤트, 알림 이벤트) 조합을 두 행으로 만들지 마세요.
 - 설치 중에는 다른 프로그램이 대상 설정 파일을 수정하지 않도록 하세요.
 - 로그가 없다는 이유만으로 Hook이 실행되지 않았다고 단정하지 마세요.
+- macOS에서 `--python`으로 지정한 인터프리터가 업그레이드·제거로 사라지거나 바뀌면 Hook은 로그 없이 조용히 실패합니다(fail-open). Python을 업그레이드한 뒤에는 `status --python`과 `test`로 다시 확인하세요.
 
 ## 테스트
 
 ```sh
-# 저장소를 clone한 디렉터리에서 실행
-python3 -m unittest discover -s tests          # 약 1분 (실제 12초/14초 제한을 그대로 재현하는 테스트 2개 포함)
+# 저장소를 clone한 디렉터리에서 실행 (Python 3.10 이상. $PY는 설치 절 참고)
+"$PY" -m unittest discover -s tests            # 약 1분 (실제 12초/14초 제한을 그대로 재현하는 테스트 2개 포함)
 ```
 
 - 외부 네트워크를 쓰지 않습니다. 전송은 로컬 TLS 서버(자체 서명 인증서, `openssl` 필요)로, 실행 계약은 서브프로세스와 가짜 네트워크 계층으로 검증합니다. TLS 검증은 테스트에서도 끄지 않고 테스트용 CA만 신뢰시킵니다.
 - 설치·제거 테스트는 모두 임시 `HOME`에서만 동작하며 실제 `~/.claude`, `~/.codex`를 읽거나 쓰지 않습니다.
-- 파일: `test_transport.py`(전송·보안), `test_exec_contract.py`(fail-open·시간 제한), `test_log.py`(로그), `test_install.py`(설치·제거·Topic).
+- 파일: `test_transport.py`(전송·보안), `test_exec_contract.py`(fail-open·시간 제한), `test_log.py`(로그), `test_install.py`(설치·제거·Topic), `test_python_select.py`(기본 Hook 정의 고정, `--python` 선택·검증).
 
 ## 검증 현황
 
